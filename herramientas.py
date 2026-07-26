@@ -22,40 +22,34 @@ LANGSMITH_API_KEY = os.getenv("LANGSMITH_API_KEY")
 # RAG
 def configurar_motor_rag(ruta_pdf: str):
     """Esta función convierte el PDF de políticas en una base de datos consultable."""
-    # 1. Cargamos el archivo físico
+    # 1. Cargamos el archivo pdf
     loader = PyPDFLoader(ruta_pdf)
     documentos = loader.load()
     
-    # 2. Partimos el texto en pedacitos pequeños para que el LLM lo pueda digerir
+    # 2. Partimos el texto en partes pequeñas(chunks) para que el LLM lo pueda procesar
     text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)
     splits = text_splitter.split_documents(documentos)
     
-    # 3. Convertimos el texto a números (vectores) usando un modelo gratuito de HuggingFace
+    # 3. Convertimos el texto a vectores usando HuggingFace
     embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
     
-    # 4. Guardamos esos números en una base de datos local (FAISS)
+    # 4. Guardamos los vectores en una vectorstore (FAISS)
     vectorstore = FAISS.from_documents(splits, embeddings)
     
-    # Devolvemos el "buscador" configurado para entregar los 2 fragmentos más relevantes
-    return vectorstore.as_retriever(search_kwargs={"k": 2})
+    # Devolvemos el "buscador" configurado para entregar los 3 fragmentos más relevantes
+    return vectorstore.as_retriever(search_kwargs={"k": 3})
 
-# =====================================================================
-# PASO 2: CREACIÓN DEL AGENTE PRINCIPAL
-# =====================================================================
+# Definimos las herramientas
 def crear_agente_analisis(ruta_csv: str, ruta_pdf: str):
     
-    # Cargamos el CSV en la memoria (Dataframe de Pandas)
+    # Cargamos el CSV
     df = pd.read_csv(ruta_csv)
     
-    # Inicializamos el "Cerebro" del agente usando Groq (Llama 3 es muy rápido y capaz)
     llm = ChatGroq(model_name="llama3-70b-8192", temperature=0)
     
     # Preparamos el buscador del PDF
     retriever_pdf = configurar_motor_rag(ruta_pdf)
 
-    # -----------------------------------------------------------------
-    # CREACIÓN DE LAS HERRAMIENTAS (Las "manos" del agente)
-    # -----------------------------------------------------------------
 
     # Herramienta 1: Para consultar las políticas (PDF)
     @tool
@@ -71,7 +65,7 @@ def crear_agente_analisis(ruta_csv: str, ruta_pdf: str):
         respuesta = retrieval_chain.invoke({"input": pregunta})
         return respuesta["answer"]
 
-    # Herramienta 2: Para buscar un servicio específico (Búsqueda exacta en Pandas)
+    # Herramienta 2: Para buscar un servicio específico en el DF
     @tool
     def herramienta_consulta_individual(id_servicio: str) -> str:
         """
@@ -82,8 +76,7 @@ def crear_agente_analisis(ruta_csv: str, ruta_pdf: str):
             return f"No se encontró el ID: {id_servicio}"
         return f"Datos del servicio: {resultado.to_dict(orient='records')[0]}"
 
-    # Herramienta 3: Para matemáticas y estadísticas globales (Inyección del DF en Python)
-    # Usamos PythonAstREPLTool para mantener el control con AgentExecutor
+    # Herramienta 3: Para matemáticas y estadísticas generales
     python_repl = PythonAstREPLTool(locals={"df": df})
     
     herramienta_analisis_general = Tool(
@@ -95,13 +88,10 @@ def crear_agente_analisis(ruta_csv: str, ruta_pdf: str):
         """
     )
     
-    # Metemos todas las herramientas en una lista que le daremos al agente
+    # Lista de herramientas
     tools = [herramienta_politicas_rag, herramienta_consulta_individual, herramienta_analisis_general]
     
-    # -----------------------------------------------------------------
-    # INSTRUCCIONES DEL AGENTE (El Prompt)
-    # -----------------------------------------------------------------
-    
+    # Agente
     prompt = ChatPromptTemplate.from_messages([
         ("system", """Eres el Agente Logístico de la empresa '90m'. 
         
@@ -113,18 +103,12 @@ def crear_agente_analisis(ruta_csv: str, ruta_pdf: str):
         
         ("user", "{input}"),
         
-        # Este espacio es donde el agente anota sus resultados temporales (su memoria a corto plazo)
+
         MessagesPlaceholder(variable_name="agent_scratchpad"),
     ])
-    
-    # -----------------------------------------------------------------
-    # ENSAMBLAJE FINAL
-    # -----------------------------------------------------------------
-    
-    # Unimos el Cerebro (Groq), las Herramientas y las Instrucciones
+        
     agent = create_tool_calling_agent(llm, tools, prompt)
     
-    # El AgentExecutor es el "Director de orquesta" que hace que el ciclo funcione
     agent_executor = AgentExecutor(agent=agent, tools=tools, verbose=True)
     
     return agent_executor
