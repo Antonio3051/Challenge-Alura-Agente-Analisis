@@ -2,17 +2,20 @@
 
 import pandas as pd
 import os
-from langchain.tools import Tool, tool
-from langchain.agents import AgentExecutor, create_tool_calling_agent
+import streamlit as st
+from langchain_core.tools import Tool, tool
+from langchain_classic.agents import AgentExecutor, create_tool_calling_agent
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_experimental.tools.python.tool import PythonAstREPLTool
 from langchain_groq import ChatGroq
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_community.vectorstores import FAISS
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-from langchain.chains import create_retrieval_chain
-from langchain.chains.combine_documents import create_stuff_documents_chain
+from langchain_text_splitters import CharacterTextSplitter 
+from langchain_classic.chains.retrieval import create_retrieval_chain
+from langchain_classic.chains.combine_documents import create_stuff_documents_chain
+from transformers import AutoTokenizer
+
 
 # Para tracking Langsmith
 GROQ_API_KEY = st.secrets("GROQ_API_KEY")
@@ -27,7 +30,11 @@ def configurar_motor_rag(ruta_pdf: str):
     documentos = loader.load()
     
     # 2. Partimos el texto en partes pequeñas(chunks) para que el LLM lo pueda procesar
-    text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)
+    tokenizer = AutoTokenizer.from_pretrained('BAAI/bge-m3')
+
+    text_splitter = CharacterTextSplitter.from_huggingface_tokenizer(
+        tokenizer = tokenizer, chunk_size = 1000 , chunk_overlap = 100
+)
     splits = text_splitter.split_documents(documentos)
     
     # 3. Convertimos el texto a vectores usando HuggingFace
