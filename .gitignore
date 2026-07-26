@@ -4,7 +4,7 @@ env/
 .venv/
 
 # Archivos secretos
-.streamlit/secrets.toml
+.streamlit/
 .env
 
 # Archivos Python
@@ -14,3 +14,4 @@ __pycache__/
 # Archivos OS
 .DS_Store
 Thumbs.db
+streamlit/secrets.toml

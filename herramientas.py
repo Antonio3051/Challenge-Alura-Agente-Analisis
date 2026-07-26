@@ -18,9 +18,11 @@ from transformers import AutoTokenizer
 
 
 # Para tracking Langsmith
-GROQ_API_KEY = st.secrets("GROQ_API_KEY")
+GROQ_API_KEY = st.secrets["GROQ_API_KEY"]
 LANGSMITH_TRACING = os.getenv("LANGSMITH_TRACING")
 LANGSMITH_API_KEY = os.getenv("LANGSMITH_API_KEY")
+
+ruta_pdf = "Data/Política de descuentos por retrasos.pdf"
 
 # RAG
 def configurar_motor_rag(ruta_pdf: str):
@@ -47,12 +49,9 @@ def configurar_motor_rag(ruta_pdf: str):
     return vectorstore.as_retriever(search_kwargs={"k": 3})
 
 # Definimos las herramientas
-def crear_agente_analisis(ruta_csv: str, ruta_pdf: str):
+def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str): 
     
-    # Cargamos el CSV
-    df = pd.read_csv(ruta_csv)
-    
-    llm = ChatGroq(model_name="llama3-70b-8192", temperature=0)
+    llm = ChatGroq(model_name="llama-3.3-70b-versatile", temperature=0)
     
     # Preparamos el buscador del PDF
     retriever_pdf = configurar_motor_rag(ruta_pdf)
