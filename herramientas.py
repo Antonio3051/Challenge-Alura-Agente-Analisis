@@ -4,9 +4,9 @@ import pandas as pd
 import os
 import streamlit as st
 import torch
-from langchain_core.tools import Tool, tool
-from langchain_classic.agents import AgentExecutor, create_tool_calling_agent
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.tools import Tool, tool 
+from langchain_classic.agents import AgentExecutor #, create_tool_calling_agent
+from langchain_core.prompts import ChatPromptTemplate, PromptTemplate #, MessagesPlaceholder
 from langchain_experimental.tools.python.tool import PythonAstREPLTool
 from langchain_groq import ChatGroq
 from langchain_huggingface import HuggingFaceEmbeddings
@@ -16,6 +16,7 @@ from langchain_text_splitters import CharacterTextSplitter
 from langchain_classic.chains.retrieval import create_retrieval_chain
 from langchain_classic.chains.combine_documents import create_stuff_documents_chain
 from transformers import AutoTokenizer
+from langchain_classic.agents import create_react_agent
 
 
 # Para tracking Langsmith
@@ -52,7 +53,8 @@ def configurar_motor_rag(ruta_pdf: str):
 # Definimos las herramientas
 def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str): 
     
-    llm = ChatGroq(model_name="llama-3.1-8b-instant", temperature=0)
+    llm = ChatGroq(model_name="llama-3.1-8b-instant", temperature=0, )
+    llm_con_stoper = llm.bind(stop=["\nObservation:", "Observation:"])
     
     # Preparamos el buscador del PDF
     retriever_pdf = configurar_motor_rag(ruta_pdf)
@@ -102,48 +104,82 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str):
 
     columnas_df = ", ".join(df.columns.tolist())
 
-    # Agente
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", f"""Eres el Agente Inteligente Logístico de la empresa '90m'. 
-        
+    template_react = """Eres el Agente Inteligente Logístico de la empresa '90m'. 
+    
         INFORMACIÓN DE LA BASE DE DATOS:
-        Tienes a tu disposición un DataFrame de Pandas cargado en la variable local `df`.
-        Las columnas exactas de este DataFrame son: [{columnas_df}].
+        INFORMACIÓN CRÍTICA:
+        Conoces la ESTRUCTURA de la base de datos (Columnas: {columnas_df}), pero NO CONOCES LOS DATOS. 
+        ESTÁ ESTRICTAMENTE PROHIBIDO INVENTAR RESPUESTAS O VALORES. 
+        SIEMPRE debes usar una herramienta para consultar los datos reales antes de dar tu respuesta final.
+
+        Tienes a tu disposición un DataFrame de Pandas. Columnas: {columnas_df}
+
+        Tienes acceso a las siguientes herramientas:
+        {tools}
+
+        Para responder a la pregunta del usuario, DEBES usar EXACTAMENTE el siguiente formato paso a paso:
+
+        Thought: Piensa en voz alta qué necesitas hacer.
+        Action: El nombre de la herramienta a usar (DEBE ser una de estas: {tool_names}).
+        Action Input: El parámetro de entrada para la herramienta (ej. el número de ID S81206415).
+        Observation: El resultado que te devolverá la herramienta.
+        ... (Este ciclo Thought/Action/Action Input/Observation puede repetirse las veces necesarias)
+        Thought: Ya tengo la información necesaria para responder al usuario.
+        Final Answer: Tu respuesta final, clara y directa.
+
+        ¡Comienza!
+
+        Pregunta del usuario: {input}
+        {agent_scratchpad}"""
+
+    prompt_react = PromptTemplate.from_template(template_react)
+
+    prompt_react = prompt_react.partial(columnas_df=columnas_df)
+
+    # Agente
+    # prompt = ChatPromptTemplate.from_messages([
+    #     ("system", f"""Eres el Agente Inteligente Logístico de la empresa '90m'. 
+    #     
+    #     INFORMACIÓN DE LA BASE DE DATOS:
+    #     Tienes a tu disposición un DataFrame de Pandas cargado en la variable local `df`.
+    #     Las columnas exactas de este DataFrame son: [{columnas_df}].
+    #     
+    #     REGLAS PARA EL USO DE HERRAMIENTAS Y CÓDIGO PYTHON:
+    #     1.Para FECHAS, meses o perdiodos de tiempo: la fecha es numérica (ej. 'DD-MM-YYYY'), 
+    #         NO busques nombres de meses en texto usa `pd.to_datetime(df['Fecha']).dt.month == 2`.  
+    #         (asegúrate de incluir `import pandas as pd` si haces esto). 
+    #     
+    #     2.Para ANÁLISIS GENERAL: Usa 'herramienta_analisis_general'. Escribe código en Python asumiendo que `df` ya existe en la memoria. La información solicitada
+    #         puede contener promedios, máximos o minimos de tiempos de entrega o de retraso y agrupaciones por fecha, origen, destino o cuasa. 
+    #     
+    #     3. REGLA DE BÚSQUEDA DE TEXTO (MUY IMPORTANTE): 
+    #         - NUNCA uses igualdades estrictas (`==`) para buscar texto (como colonias, orígenes, destinos o causas).
+    #         - Extrae solo las palabras clave (ej. si el usuario dice "colonia Roma Norte", busca solo "Roma Norte").
+    #         - SIEMPRE usa `.str.contains('palabra_clave', case=False, na=False)` para evitar errores de mayúsculas o palabras extra.
+    #         - Ejemplo correcto: print(df[df['colonia_origen'].str.contains('Roma Norte', case=False, na=False)])    
+    #     
+    #     3. Para CONSULTAS INDIVIDUALES (ej. buscar un servicio específico por su id_servicio):
+    #         - Invoca la función "herramienta_consulta_individual" de tu lista de herramientas.
+    #         - NO escribas etiquetas (como <*> o </*>) en tu respuesta. Deja que el sistema ejecute la herramienta nativamente. solo pasando el id_servicio.
+    #         - Para cada conulta individual especifica la fecha del servicio, el origen y el destino. En caso de entregas en tiempo, no agregues más
+    #         información. En caso de entregas con atraso, es decir Tiempo_entrega > 90, especifica si aplica o no para un descuento de acuerdo con la causa y 
+    #         la politica de descuentos y especifica qué porcentaje de descuento aplica. Ejemplo: "el tiempo de entrega fue de 100 minutos, un retraso de 10 minutos,
+    #         por lo que aplica un descuento de 10% para el siguiente servicio". Importante validar que la causa del atraso sea valida de acuerdo a la politica de decuentos.
+    #     
+    #     5. Para POLÍTICAS DE DESCUENTOS: Usa 'herramienta_politicas_rag' cruzando la causa del retraso.
+    #     """),
+    #     ("user", "{input}"),
+    #     MessagesPlaceholder(variable_name="agent_scratchpad"),
+    # ])
         
-        REGLAS PARA EL USO DE HERRAMIENTAS Y CÓDIGO PYTHON:
-        1.Para FECHAS: Observa el formato en la fila de ejemplo. Si la fecha es numérica (ej. 'DD-MM-YYYY'), 
-            NO busques nombres de meses en texto. Filtra usando `.str.contains('-02-')` o usa `pd.to_datetime(df['Fecha']).dt.month == 2` 
-            (asegúrate de incluir `import pandas as pd` si haces esto). 
-        
-        2.Para ANÁLISIS GENERAL: Usa 'herramienta_analisis_general'. Escribe código en Python asumiendo que `df` ya existe en la memoria. La información solicitada
-            puede contener promedios, máximos o minimos de tiempos de entrega o de retraso y agrupaciones por fecha, origen, destino o cuasa. 
-        
-        3. REGLA DE BÚSQUEDA DE TEXTO (MUY IMPORTANTE): 
-           - NUNCA uses igualdades estrictas (`==`) para buscar texto (como colonias, orígenes o causas).
-           - Extrae solo las palabras clave (ej. si el usuario dice "colonia Roma Norte", busca solo "Roma Norte").
-           - SIEMPRE usa `.str.contains('palabra_clave', case=False, na=False)` para evitar errores de mayúsculas o palabras extra.
-           - Ejemplo correcto: print(df[df['colonia_origen'].str.contains('Roma Norte', case=False, na=False)])    
-        
-        3. Para CONSULTAS INDIVIDUALES: Usa la herramienta 'herramienta_consulta_individual'. LangChain se encargará de pasarle el ID automáticamente.
-            Para cada conulta individual especifica la fecha del servicio, el origen y el destino. En caso de entregas en tiempo, no agregues más
-            información. En caso de entregas con atraso, es decir Tiempo_entrega > 90, especifica si aplica o no para un descuento de acuerdo con la causa y 
-            la politica de descuentos y especifica qué porcentaje de descuento aplica. Ejemplo: "el tiempo de entrega fue de 100 minutos, un retraso de 10 minutos,
-            por lo que aplica un descuento de 10% para el siguiente servicio". Importante validar que la causa del atraso sea valida de acuerdo a la politica de decuentos.
-        
-        5. Para POLÍTICAS DE DESCUENTOS: Usa 'herramienta_politicas_rag' cruzando la causa del retraso.
-        """),
-        ("user", "{input}"),
-        MessagesPlaceholder(variable_name="agent_scratchpad"),
-    ])
-        
-    agent = create_tool_calling_agent(llm, tools, prompt)
+    agente = create_react_agent(llm_con_stoper, tools, prompt_react)
     
     agent_executor = AgentExecutor(
-    agent=agent, 
+    agent=agente, 
     tools=tools, 
     verbose=True, 
-    handle_parsing_errors=True, # ¡Agrega esta línea!
-    max_iterations=10 # Opcional: puedes bajar el límite para que no tarde tanto en fallar mientras haces pruebas
+    handle_parsing_errors=True,
+    max_iterations=10
 )
     
     return agent_executor
