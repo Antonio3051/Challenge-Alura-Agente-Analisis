@@ -52,7 +52,7 @@ def configurar_motor_rag(ruta_pdf: str):
 # Definimos las herramientas
 def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str): 
     
-    llm = ChatGroq(model_name="llama-3.3-70b-versatile", temperature=0)
+    llm = ChatGroq(model_name="llama-3.1-8b-instant", temperature=0)
     
     # Preparamos el buscador del PDF
     retriever_pdf = configurar_motor_rag(ruta_pdf)
@@ -79,9 +79,7 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str):
         Busca y devuelve toda la información de una entrega específica en la base de datos.
         El parámetro id_servicio debe ser exactamente el número de ID a buscar.
         """
-        # Aquí va tu lógica actual para buscar el ID en el DataFrame
-        # Ejemplo:
-        resultado = df[df['id_servicio'].astype(str) == str(id_servicio)]
+        resultado = df[df['ID_servicio'].astype(str) == str(id_servicio)]
         if resultado.empty:
             return f"No se encontró el servicio con ID {id_servicio}"
         return resultado.to_string()
@@ -117,7 +115,8 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str):
             NO busques nombres de meses en texto. Filtra usando `.str.contains('-02-')` o usa `pd.to_datetime(df['Fecha']).dt.month == 2` 
             (asegúrate de incluir `import pandas as pd` si haces esto). 
         
-        2.Para ANÁLISIS GENERAL: Usa 'herramienta_analisis_general'. Escribe código en Python asumiendo que `df` ya existe en la memoria.
+        2.Para ANÁLISIS GENERAL: Usa 'herramienta_analisis_general'. Escribe código en Python asumiendo que `df` ya existe en la memoria. La información solicitada
+            puede contener promedios, máximos o minimos de tiempos de entrega o de retraso y agrupaciones por fecha, origen, destino o cuasa. 
         
         3. REGLA DE BÚSQUEDA DE TEXTO (MUY IMPORTANTE): 
            - NUNCA uses igualdades estrictas (`==`) para buscar texto (como colonias, orígenes o causas).
@@ -126,8 +125,12 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str):
            - Ejemplo correcto: print(df[df['colonia_origen'].str.contains('Roma Norte', case=False, na=False)])    
         
         3. Para CONSULTAS INDIVIDUALES: Usa la herramienta 'herramienta_consulta_individual'. LangChain se encargará de pasarle el ID automáticamente.
+            Para cada conulta individual especifica la fecha del servicio, el origen y el destino. En caso de entregas en tiempo, no agregues más
+            información. En caso de entregas con atraso, es decir Tiempo_entrega > 90, especifica si aplica o no para un descuento de acuerdo con la causa y 
+            la politica de descuentos y especifica qué porcentaje de descuento aplica. Ejemplo: "el tiempo de entrega fue de 100 minutos, un retraso de 10 minutos,
+            por lo que aplica un descuento de 10% para el siguiente servicio". Importante validar que la causa del atraso sea valida de acuerdo a la politica de decuentos.
         
-        5. Para POLÍTICAS O DESCUENTOS: Usa 'herramienta_politicas_rag' cruzando la causa del retraso.
+        5. Para POLÍTICAS DE DESCUENTOS: Usa 'herramienta_politicas_rag' cruzando la causa del retraso.
         """),
         ("user", "{input}"),
         MessagesPlaceholder(variable_name="agent_scratchpad"),
