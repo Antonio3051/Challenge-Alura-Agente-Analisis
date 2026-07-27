@@ -3,6 +3,7 @@
 import pandas as pd
 import os
 import streamlit as st
+import torch
 from langchain_core.tools import Tool, tool
 from langchain_classic.agents import AgentExecutor, create_tool_calling_agent
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
@@ -89,8 +90,10 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str):
         name="Herramienta_Analisis_General",
         func=python_repl.run,
         description="""
-            Ejecuta código Pandas sobre `df`. Úsala para sumar, promediar o agrupar datos.
-            IMPORTANTE: Usa `print()` al final de tu código para devolver el resultado.
+            Utiliza esta herramienta EXCLUSIVAMENTE para responder preguntas generales sobre el DataFrame 'df'.
+            REGLA DE ORO: SIEMPRE debes envolver tu resultado final en una función print(). 
+            Si no usas print(), no podrás ver el resultado y fallarás. 
+            Ejemplo correcto: print(df['Tiempo_entrega'].mean())
         """
     )
     
@@ -115,6 +118,12 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str):
         
     agent = create_tool_calling_agent(llm, tools, prompt)
     
-    agent_executor = AgentExecutor(agent=agent, tools=tools, verbose=True)
+    agent_executor = AgentExecutor(
+    agent=agent, 
+    tools=tools, 
+    verbose=True, 
+    handle_parsing_errors=True, # ¡Agrega esta línea!
+    max_iterations=10 # Opcional: puedes bajar el límite para que no tarde tanto en fallar mientras haces pruebas
+)
     
     return agent_executor
