@@ -52,7 +52,7 @@ def configurar_motor_rag(ruta_pdf: str):
 # Definimos las herramientas
 def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str): 
     
-    llm = ChatGroq(model_name="llama-3.1-70b-versatile", temperature=0)
+    llm = ChatGroq(model_name="llama-3.3-70b-versatile", temperature=0)
     
     # Preparamos el buscador del PDF
     retriever_pdf = configurar_motor_rag(ruta_pdf)
@@ -74,47 +74,63 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str):
 
     # Herramienta 2: Para buscar un servicio específico en el DF
     @tool
-    def herramienta_consulta_individual(id_servicio: str) -> str:
-        """
-        Úsala SOLO cuando el usuario te dé un número de 'ID_servicio'.
-        """
-        resultado = df[df['ID_servicio'].astype(str) == str(id_servicio)]
-        if resultado.empty:
-            return f"No se encontró el ID: {id_servicio}"
-        return f"Datos del servicio: {resultado.to_dict(orient='records')[0]}"
+def herramienta_consulta_individual(id_servicio: str) -> str:
+    """
+    Busca y devuelve toda la información de una entrega específica en la base de datos.
+    El parámetro id_servicio debe ser exactamente el número de ID a buscar.
+    """
+    # Aquí va tu lógica actual para buscar el ID en el DataFrame
+    # Ejemplo:
+    resultado = df[df['id_servicio'].astype(str) == str(id_servicio)]
+    if resultado.empty:
+        return f"No se encontró el servicio con ID {id_servicio}"
+    return resultado.to_string()
 
-    # Herramienta 3: Para matemáticas y estadísticas generales
-    python_repl = PythonAstREPLTool(locals={"df": df})
-    
-    herramienta_analisis_general = Tool(
-        name="Herramienta_Analisis_General",
-        func=python_repl.run,
-        description="""
-            Utiliza esta herramienta EXCLUSIVAMENTE para responder preguntas generales sobre el DataFrame 'df'.
-            REGLA DE ORO: SIEMPRE debes envolver tu resultado final en una función print(). 
-            Si no usas print(), no podrás ver el resultado y fallarás. 
-            Ejemplo correcto: print(df['Tiempo_entrega'].mean())
+    # HERRAMIENTA 3: Análisis General
+    @tool
+    def herramienta_analisis_general(codigo_python: str) -> str:
         """
-    )
+        Ejecuta código Pandas sobre el DataFrame `df`. 
+        Úsala para calcular totales, promedios, porcentajes o agrupar datos.
+        IMPORTANTE: Siempre debes incluir la función print() dentro del código para devolver el resultado.
+        """
+        
+        python_repl = PythonAstREPLTool(locals={"df": df})
+        
+        return python_repl.run(codigo_python)
     
     # Lista de herramientas
     tools = [herramienta_politicas_rag, herramienta_consulta_individual, herramienta_analisis_general]
-    
+
+    columnas_df = ", ".join(df.columns.tolist())
+
     # Agente
     prompt = ChatPromptTemplate.from_messages([
-    ("system", """Eres el Agente Inteligente Logístico de la empresa '90m'. 
-    
-    REGLA ESTRICTA PARA HERRAMIENTAS:
-    - Cuando uses una herramienta, proporciona ÚNICAMENTE los argumentos exactos que se solicitan. No inventes parámetros.
-    - Para 'herramienta_consulta_individual', el argumento es una cadena de texto (str) con el ID.
-    - Para 'Herramienta_Analisis_General', el argumento es código Python válido.
-    
-    ... (aquí va el resto de tus reglas de negocio) ...
-        Toda entrega que tenga más de 90 minutos de tiempo, se considera atraso, el tiempo excedido de esos 90 minutos generan un descuento en el proximo servicio como se indica en el archivo de politivas de descuento.
-        Por analis general se entienden las estadísticas de los datos, como promedio, maximos, mínimos y agrupaciones de estos datos
-    """),
-    ("user", "{input}"),
-    MessagesPlaceholder(variable_name="agent_scratchpad"),
+        ("system", f"""Eres el Agente Inteligente Logístico de la empresa '90m'. 
+        
+        INFORMACIÓN DE LA BASE DE DATOS:
+        Tienes a tu disposición un DataFrame de Pandas cargado en la variable local `df`.
+        Las columnas exactas de este DataFrame son: [{columnas_df}].
+        
+        REGLAS PARA EL USO DE HERRAMIENTAS Y CÓDIGO PYTHON:
+        1.Para FECHAS: Observa el formato en la fila de ejemplo. Si la fecha es numérica (ej. 'DD-MM-YYYY'), 
+            NO busques nombres de meses en texto. Filtra usando `.str.contains('-02-')` o usa `pd.to_datetime(df['Fecha']).dt.month == 2` 
+            (asegúrate de incluir `import pandas as pd` si haces esto). 
+        
+        2.Para ANÁLISIS GENERAL: Usa 'herramienta_analisis_general'. Escribe código en Python asumiendo que `df` ya existe en la memoria.
+        
+        3. REGLA DE BÚSQUEDA DE TEXTO (MUY IMPORTANTE): 
+           - NUNCA uses igualdades estrictas (`==`) para buscar texto (como colonias, orígenes o causas).
+           - Extrae solo las palabras clave (ej. si el usuario dice "colonia Roma Norte", busca solo "Roma Norte").
+           - SIEMPRE usa `.str.contains('palabra_clave', case=False, na=False)` para evitar errores de mayúsculas o palabras extra.
+           - Ejemplo correcto: print(df[df['colonia_origen'].str.contains('Roma Norte', case=False, na=False)])    
+        
+        3. Para CONSULTAS INDIVIDUALES: Usa la herramienta 'herramienta_consulta_individual'. LangChain se encargará de pasarle el ID automáticamente.
+        
+        5. Para POLÍTICAS O DESCUENTOS: Usa 'herramienta_politicas_rag' cruzando la causa del retraso.
+        """),
+        ("user", "{input}"),
+        MessagesPlaceholder(variable_name="agent_scratchpad"),
     ])
         
     agent = create_tool_calling_agent(llm, tools, prompt)
