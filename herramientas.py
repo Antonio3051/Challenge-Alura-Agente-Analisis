@@ -74,17 +74,17 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str):
 
     # Herramienta 2: Para buscar un servicio específico en el DF
     @tool
-def herramienta_consulta_individual(id_servicio: str) -> str:
-    """
-    Busca y devuelve toda la información de una entrega específica en la base de datos.
-    El parámetro id_servicio debe ser exactamente el número de ID a buscar.
-    """
-    # Aquí va tu lógica actual para buscar el ID en el DataFrame
-    # Ejemplo:
-    resultado = df[df['id_servicio'].astype(str) == str(id_servicio)]
-    if resultado.empty:
-        return f"No se encontró el servicio con ID {id_servicio}"
-    return resultado.to_string()
+    def herramienta_consulta_individual(id_servicio: str) -> str:
+        """
+        Busca y devuelve toda la información de una entrega específica en la base de datos.
+        El parámetro id_servicio debe ser exactamente el número de ID a buscar.
+        """
+        # Aquí va tu lógica actual para buscar el ID en el DataFrame
+        # Ejemplo:
+        resultado = df[df['id_servicio'].astype(str) == str(id_servicio)]
+        if resultado.empty:
+            return f"No se encontró el servicio con ID {id_servicio}"
+        return resultado.to_string()
 
     # HERRAMIENTA 3: Análisis General
     @tool
