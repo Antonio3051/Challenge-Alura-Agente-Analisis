@@ -52,7 +52,7 @@ def configurar_motor_rag(ruta_pdf: str):
 # Definimos las herramientas
 def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str): 
     
-    llm = ChatGroq(model_name="llama-3.3-70b-versatile", temperature=0)
+    llm = ChatGroq(model_name="llama-3.1-70b-versatile", temperature=0)
     
     # Preparamos el buscador del PDF
     retriever_pdf = configurar_motor_rag(ruta_pdf)
@@ -102,18 +102,19 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str):
     
     # Agente
     prompt = ChatPromptTemplate.from_messages([
-        ("system", """Eres el Agente Logístico de la empresa '90m'. 
-        
-        REGLAS:
-        1. Para ANÁLISIS GENERAL: Usa 'Herramienta_Analisis_General' para calcular datos del CSV. Si necesitas saber qué es válido o no, cruza la info con 'herramienta_politicas_rag'.
-        2. Para CONSULTAS INDIVIDUALES: Primero usa 'herramienta_consulta_individual'. Si el servicio tiene atraso, usa 'herramienta_politicas_rag' para saber si su 'Causa' aplica para descuento.
-        
-        Piensa paso a paso y responde de forma profesional."""),
-        
-        ("user", "{input}"),
-        
-
-        MessagesPlaceholder(variable_name="agent_scratchpad"),
+    ("system", """Eres el Agente Inteligente Logístico de la empresa '90m'. 
+    
+    REGLA ESTRICTA PARA HERRAMIENTAS:
+    - Cuando uses una herramienta, proporciona ÚNICAMENTE los argumentos exactos que se solicitan. No inventes parámetros.
+    - Para 'herramienta_consulta_individual', el argumento es una cadena de texto (str) con el ID.
+    - Para 'Herramienta_Analisis_General', el argumento es código Python válido.
+    
+    ... (aquí va el resto de tus reglas de negocio) ...
+        Toda entrega que tenga más de 90 minutos de tiempo, se considera atraso, el tiempo excedido de esos 90 minutos generan un descuento en el proximo servicio como se indica en el archivo de politivas de descuento.
+        Por analis general se entienden las estadísticas de los datos, como promedio, maximos, mínimos y agrupaciones de estos datos
+    """),
+    ("user", "{input}"),
+    MessagesPlaceholder(variable_name="agent_scratchpad"),
     ])
         
     agent = create_tool_calling_agent(llm, tools, prompt)
