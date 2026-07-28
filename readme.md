@@ -12,6 +12,7 @@ Utiliza un enfoque de razonamiento ReAct para procesar consultas en lenguaje nat
 *   **Consulta de Guías Específicas:** Extracción y limpieza de datos para localizar IDs de servicio exactos.
 *   **Motor RAG integrado:** Búsqueda y recuperación de información sobre políticas de descuento y reglas de negocio.
 *   **Interfaz Interactiva:** Aplicación web fácil de usar construida con Streamlit.
+*   **DEPLOY:** Pagina WEB de Streamlit: https://challenge-alura-jose-antonio.streamlit.app/
 
 ## 🛠️ Stack Tecnológico
 
