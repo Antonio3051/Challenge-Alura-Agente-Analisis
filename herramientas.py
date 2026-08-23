@@ -1,5 +1,6 @@
 # Importamos 
 
+import os
 import pandas as pd
 import re
 import streamlit as st
@@ -12,6 +13,19 @@ from langchain_community.document_loaders import PyPDFLoader
 from langchain_classic.agents import create_react_agent
 
 RUTA_PDF_POLITICAS = "Data/Política de descuentos por retrasos.pdf"
+
+
+def obtener_clave_groq() -> str:
+    """Toma la clave de st.secrets y, si no está configurada, del entorno."""
+    try:
+        return st.secrets["GROQ_API_KEY"]
+    except Exception:
+        clave = os.getenv("GROQ_API_KEY")
+        if not clave:
+            raise RuntimeError(
+                "Falta GROQ_API_KEY: configúrala en .streamlit/secrets.toml o como variable de entorno."
+            )
+        return clave
 
 
 @st.cache_data(show_spinner=False)
@@ -27,7 +41,7 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str, clave_datos: str = ""
     """Construye el agente. Se cachea por `clave_datos` (identidad del CSV cargado)."""
 
     llm = ChatGroq(
-        api_key=st.secrets["GROQ_API_KEY"],
+        api_key=obtener_clave_groq(),
         model_name="llama-3.1-8b-instant",
         temperature=0,
     )
