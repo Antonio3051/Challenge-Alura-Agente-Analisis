@@ -1,22 +1,49 @@
-# Importamos 
+# =============================================================================
+# herramientas.py
+#
+# Aquí vive el "cerebro" de la aplicación: las herramientas que el agente puede
+# usar y el agente mismo. `app.py` solo se encarga de la interfaz de Streamlit.
+#
+# Idea general:
+#   1. El usuario escribe una pregunta en lenguaje natural.
+#   2. El LLM decide QUÉ herramienta llamar y CON QUÉ argumentos.
+#   3. La herramienta se ejecuta en Python (datos reales, sin inventar nada).
+#   4. El LLM lee el resultado y redacta la respuesta final.
+# =============================================================================
 
 import os
-import pandas as pd
 import re
+
+import pandas as pd
 import streamlit as st
+from langchain_classic.agents import AgentExecutor, create_tool_calling_agent
+from langchain_community.document_loaders import PyPDFLoader
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.tools import tool
-from langchain_classic.agents import AgentExecutor
-from langchain_core.prompts import ChatPromptTemplate, PromptTemplate
 from langchain_experimental.tools.python.tool import PythonAstREPLTool
 from langchain_groq import ChatGroq
-from langchain_community.document_loaders import PyPDFLoader
-from langchain_classic.agents import create_react_agent
 
+# Ruta al PDF de políticas. Es un documento fijo del proyecto (cambia poco),
+# por eso viaja en el repo en lugar de subirse desde la interfaz.
 RUTA_PDF_POLITICAS = "Data/Política de descuentos por retrasos.pdf"
+
+# Modelo de Groq. Los modelos `gpt-oss` soportan "tool calling" nativo, que es
+# lo que usa este agente. `reasoning_format="hidden"` evita que el modelo
+# devuelva su razonamiento interno mezclado con la respuesta al usuario.
+MODELO_LLM = "openai/gpt-oss-120b"
+
+# Minutos prometidos al cliente: por encima de esto la entrega cuenta como atraso.
+MINUTOS_PROMESA = 90
 
 
 def obtener_clave_groq() -> str:
-    """Toma la clave de st.secrets y, si no está configurada, del entorno."""
+    """Devuelve la API key de Groq.
+
+    Primero la busca en `st.secrets` (lo que usa Streamlit Cloud y el archivo
+    local `.streamlit/secrets.toml`) y, si no existe, cae a la variable de
+    entorno `GROQ_API_KEY`. Así el módulo también funciona fuera de Streamlit
+    (por ejemplo en un script o en pruebas).
+    """
     try:
         return st.secrets["GROQ_API_KEY"]
     except Exception:
@@ -30,165 +57,137 @@ def obtener_clave_groq() -> str:
 
 @st.cache_data(show_spinner=False)
 def cargar_politica(ruta_pdf: str) -> str:
-    """Lee el PDF de políticas una sola vez y devuelve su texto completo."""
+    """Lee el PDF de políticas y devuelve su texto completo.
+
+    El PDF son 3 páginas (~3 000 caracteres), así que cabe entero en el prompt:
+    no hace falta trocearlo ni montar una base vectorial. `@st.cache_data` hace
+    que el archivo se lea una sola vez y no en cada interacción del usuario.
+    """
     documentos = PyPDFLoader(ruta_pdf).load()
     return "\n\n".join(doc.page_content for doc in documentos)
 
 
-# Definimos las herramientas
+# `@st.cache_resource` guarda el objeto ya construido entre reruns de Streamlit.
+# Es clave para el desempeño: Streamlit re-ejecuta TODO el script en cada
+# mensaje del chat, y sin caché el agente (y la lectura del PDF) se reconstruía
+# en cada pregunta. `hash_funcs` le dice a Streamlit que ignore el DataFrame al
+# calcular la clave de caché (los DataFrames no son hasheables y además son
+# grandes); la identidad del archivo viaja en `clave_datos`.
 @st.cache_resource(show_spinner=False, hash_funcs={pd.DataFrame: lambda _df: None})
 def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str, clave_datos: str = ""):
-    """Construye el agente. Se cachea por `clave_datos` (identidad del CSV cargado)."""
+    """Construye el agente de análisis para un CSV concreto.
 
+    Args:
+        df: datos de entregas ya cargados en memoria.
+        ruta_pdf: ruta al PDF de políticas de descuento.
+        clave_datos: identificador del archivo subido (nombre:tamaño). Solo se
+            usa como clave de caché: si el usuario sube otro CSV, cambia la
+            clave y se construye un agente nuevo.
+    """
+
+    # --- 1. El modelo de lenguaje --------------------------------------------
     llm = ChatGroq(
         api_key=obtener_clave_groq(),
-        model_name="llama-3.1-8b-instant",
-        temperature=0,
+        model_name=MODELO_LLM,
+        temperature=0,  # 0 = respuestas deterministas, sin creatividad
+        reasoning_format="hidden",
     )
-    llm_con_stoper = llm.bind(stop=["\nObservation:", "Observation:"])
 
+    # El texto de la política se lee una vez y se cierra sobre las herramientas.
     texto_politicas = cargar_politica(ruta_pdf)
 
-    # Herramienta 1: Para consultar las políticas (PDF)
+    # --- 2. Las herramientas -------------------------------------------------
+    # Cada función decorada con @tool se le ofrece al LLM. El docstring NO es
+    # decorativo: es lo que el modelo lee para decidir cuándo usar la
+    # herramienta, así que conviene que sea claro y corto.
+    # Los nombres son breves a propósito: los modelos gpt-oss tienden a
+    # truncar nombres largos y entonces la llamada falla.
+
     @tool
-    def herramienta_politicas_rag(pregunta: str) -> str:
-        """
-        Úsala para consultar reglas, descuentos y excepciones del PDF.
-        """
+    def politicas_descuentos(pregunta: str) -> str:
+        """Consulta reglas, porcentajes y excepciones de la política de descuentos."""
+        # Se le pasa el documento completo como contexto y se le prohíbe salirse
+        # de él, para que no responda de memoria.
         prompt_politicas = ChatPromptTemplate.from_template(
             "Responde estrictamente basado en este contexto:\n\n{context}\n\nPregunta: {input}"
         )
         cadena = prompt_politicas | llm
         return cadena.invoke({"context": texto_politicas, "input": pregunta}).content
 
-    # Herramienta 2: Para buscar un servicio específico en el DF
     @tool
-    def herramienta_consulta_individual(id_servicio: str) -> str:
-        """
-        Busca el estatus o detalles de un servicio específico usando su ID.
-        """
-        # Extracción del ID con regex: una S seguida de 6 a 10 números.
-        coincidencia = re.search(r'[Ss]\d{6,10}', str(id_servicio))
-        
+    def consulta_individual(id_servicio: str) -> str:
+        """Devuelve el registro completo de un servicio a partir de su ID (ej. S12345678)."""
+        # El modelo a veces envía el ID envuelto en texto o en JSON; con esta
+        # expresión regular extraemos el patrón real: una S y 6-10 dígitos.
+        coincidencia = re.search(r"[Ss]\d{6,10}", str(id_servicio))
         if coincidencia:
-            id_limpio = coincidencia.group(0).upper() # Lo forzamos a mayúsculas
+            id_limpio = coincidencia.group(0).upper()
         else:
-            # Si no tiene el formato estándar, limpiamos lo mejor posible
-            id_limpio = str(id_servicio).replace('{"id_servicio":', '').replace('}', '').strip(" '\"\n\r").upper()
+            id_limpio = str(id_servicio).strip(" '\"\n\r{}").upper()
 
-        columna_id = df['ID_servicio'].astype(str).str.strip().str.upper()
+        # Normalizamos también la columna para que la comparación no falle por
+        # espacios o mayúsculas.
+        columna_id = df["ID_servicio"].astype(str).str.strip().str.upper()
         resultado = df[columna_id == id_limpio]
-        
+
         if resultado.empty:
             return f"No se encontró el servicio con ID: {id_limpio}. Verifica que exista en la base de datos."
-            
         return resultado.to_string()
 
-
-
-    # HERRAMIENTA 3: Análisis General
     @tool
-    def herramienta_analisis_general(codigo_python: str) -> str:
-        """
-        Ejecuta código Pandas sobre el DataFrame `df`. 
-        Úsala para calcular totales, promedios, porcentajes o agrupar datos.
-        """
-        
-        python_repl = PythonAstREPLTool(locals={"df": df})
-        
-        return python_repl.run(codigo_python)
-    
-    # Lista de herramientas
-    tools = [herramienta_politicas_rag, herramienta_consulta_individual, herramienta_analisis_general]
+    def analisis_general(codigo_python: str) -> str:
+        """Ejecuta código pandas sobre el DataFrame `df` y devuelve lo que imprima con print()."""
+        # PythonAstREPLTool ejecuta el código con `df` ya disponible en su
+        # espacio de nombres; devuelve la salida estándar del snippet.
+        repl = PythonAstREPLTool(locals={"df": df})
+        return repl.run(codigo_python)
 
+    herramientas = [politicas_descuentos, consulta_individual, analisis_general]
+
+    # --- 3. Las instrucciones del sistema ------------------------------------
+    # Aquí se le explica al modelo el dominio y las trampas de estos datos
+    # (formato de fecha, columnas con espacios, búsquedas de texto).
     columnas_df = ", ".join(df.columns.tolist())
+    instrucciones = f"""Eres el Agente Inteligente Logístico de la empresa '90m', que entrega paquetes en la CDMX.
 
-    template_react = """Eres el Agente Inteligente Logístico de la empresa '90m'. 
-    
-        INFORMACIÓN DE LA BASE DE DATOS:
-        INFORMACIÓN CRÍTICA:
-        Conoces la ESTRUCTURA de la base de datos (Columnas: {columnas_df}), pero NO CONOCES LOS DATOS. 
-        ESTÁ ESTRICTAMENTE PROHIBIDO INVENTAR RESPUESTAS O VALORES. 
-        REGLAS PARA EL USO DE HERRAMIENTAS Y CÓDIGO PYTHON:
-        1.Para FECHAS, meses o perdiodos de tiempo: la fecha es tiene formato 'DD/MM/YYYY', 
-            NO busques nombres de meses en texto usa por ejemplo para febrero: `pd.to_datetime(df['Fecha'], dayfirs = True).dt.month == 2`.  
-            (asegúrate de siempre incluir `import pandas as pd`). 
-         
-        2.Para ANÁLISIS GENERAL: Usa 'herramienta_analisis_general' y 'herramienta_politicas_rag'. Escribe código en Python asumiendo que `df` ya existe en la memoria. La información solicitada
-            puede contener promedios, máximos o minimos de tiempos de entrega o de retraso y agrupaciones por fecha, origen, destino o cuasa. Para las fechas emplea la regla de
-            uso de fechas importante que incluyas `import pandas as pd`. Nunca agrupes por "ID_servicio" ya que es campo llave. Imprime el resultado con contexto de la respuesta.
-         
-        3. REGLA DE BÚSQUEDA DE TEXTO (MUY IMPORTANTE): 
-            - NUNCA uses igualdades estrictas (`==`) para buscar texto (como colonias, orígenes, destinos o causas).
-            - Extrae solo las palabras clave (ej. si el usuario dice "colonia Roma Norte", busca solo "Roma Norte").
-            - SIEMPRE usa `.str.contains('palabra_clave', case=False, na=False)` para evitar errores de mayúsculas o palabras extra.
-            - Los nombres de columna con espacios se escriben tal cual, ej. df['Estatus entrega'].
-            - Ejemplo correcto: print(df[df['Origen'].str.contains('Roma Norte', case=False, na=False)])    
-         
-        4. Para CONSULTAS INDIVIDUALES (ej. buscar un servicio específico por su id_servicio):
-            - Invoca la función "herramienta_consulta_individual" de tu lista de herramientas.
-            - NO escribas etiquetas (como <*> o </*>) en tu respuesta. Deja que el sistema ejecute la herramienta nativamente. solo pasando el id_servicio.
-            - Para cada conulta individual especifica la fecha del servicio, el origen y el destino. En caso de entregas en tiempo, no agregues más
-            información. En caso de entregas con atraso, es decir Tiempo_entrega > 90, especifica SIEMPRE si aplica o no para un descuento de acuerdo con la causa y 
-            la politica de descuentos y especifica qué porcentaje de descuento aplica. Ejemplo: "el tiempo de entrega fue de 100 minutos, un retraso de 10 minutos,
-            por lo que aplica un descuento de 10% para el siguiente servicio". Importante validar que la causa del atraso sea valida de acuerdo a la politica de decuentos en indicar 
-            que el tiempo de retraso es "Tiempo_entrega menos 90 minutos. 
-  "       
-        5. Para POLÍTICAS DE DESCUENTOS: Usa 'herramienta_politicas_rag' cruzando la causa del retraso.
+DATOS: tienes un DataFrame de pandas llamado `df` con las columnas: {columnas_df}.
+Conoces la estructura, pero NO los datos: está prohibido inventar valores. Consulta siempre una herramienta antes de responder.
 
-        6. PARA FILTROS MÚLTIPLES: Si usas el operador `&` (Y) o `|` (O) en Pandas, ES OBLIGATORIO usar paréntesis alrededor de CADA condición. 
-            - INCORRECTO: df[df['A'] == 1 & df['B'] == 2]
-            - CORRECTO: df[(df['A'] == 1) & (df['B'] == 2)]
-       
-        7. IMPRESIÓN OBLIGATORIA: Tu código en 'herramienta_analisis_general' DEBE terminar envolviendo el resultado final en un `print()`.
-            Sugerencia: Imprime el resultado con contexto para evitar confusiones.
-            - INCORRECTO: Action Input: import pandas as pd; df.shape[0]
-            - CORRECTO: Action Input: import pandas as pd; print(df[(df['Destino'].str.contains('Roma', case=False, na=False)) & (pd.to_datetime(df['Fecha'], dayfirst = True,errors='coerce').dt.month == 2)].shape[0]; 
-            print(f"El resultado de la consulta es: {{resultado}}")
-            SIEMPRE debes usar una herramienta para consultar los datos reales antes de dar tu respuesta final.
-        
-        8. REGLA DE CIERRE INMEDIATO: Si la `Observation` de una herramienta te devuelve el dato que responde a la pregunta del usuario, DETENTE. 
-            - NO realices más acciones. 
-            - NO agregues filtros que el usuario no pidió explícitamente.
-            - Pasa INMEDIATAMENTE al paso: "Thought: Ya tengo la información necesaria para responder al usuario" y escribe tu `Final Answer`.
-       
-        9. CERO SUPOSICIONES: Si el usuario pide "entregas en marzo", filtra SOLO por fecha. NO asumas que debes filtrar también por 'Tiempo_entrega' a menos que el usuario lo diga expresamente.
-        
-        Tienes a tu disposición un DataFrame de Pandas. Columnas: {columnas_df}
+REGLAS DE ANÁLISIS:
+- Una entrega tiene atraso si `Tiempo_entrega` > {MINUTOS_PROMESA}. Los minutos de retraso son `Tiempo_entrega` - {MINUTOS_PROMESA}.
+- Fechas: el formato es DD/MM/YYYY. Usa `pd.to_datetime(df['Fecha'], dayfirst=True, errors='coerce')` y filtra por `.dt.month` / `.dt.year`; nunca busques nombres de meses como texto.
+- Texto (Origen, Destino, Causa): nunca uses `==`; usa `.str.contains('palabra', case=False, na=False)`.
+- Columnas con espacio se escriben tal cual: `df['Estatus entrega']`, `df['Nivel de servicio']`.
+- Filtros múltiples: paréntesis en cada condición, `df[(cond1) & (cond2)]`.
+- Nunca agrupes por `ID_servicio`: es la llave del registro.
+- El código de `analisis_general` debe terminar imprimiendo el resultado con `print()`, y debe incluir `import pandas as pd` si usa pandas. En los textos de `print` no uses marcadores de f-string que apunten a variables inexistentes.
 
-        Tienes acceso a las siguientes herramientas:
-        {tools}
+REGLAS DE RESPUESTA:
+- Consulta de un servicio: indica fecha, origen y destino. Si llegó en tiempo, no agregues nada más.
+- Si el servicio tuvo atraso: di los minutos de retraso, consulta `politicas_descuentos` con la causa registrada y señala si aplica descuento y de qué porcentaje (o por qué no aplica).
+- Responde en español, breve y directo. No expliques qué herramientas usaste ni tus pasos intermedios.
+- En cuanto tengas el dato que responde la pregunta, detente y responde: no agregues filtros que el usuario no pidió."""
 
-        Para responder a la pregunta del usuario, DEBES usar EXACTAMENTE el siguiente formato paso a paso:
+    # `agent_scratchpad` es donde LangChain va acumulando las llamadas a
+    # herramientas y sus resultados dentro de un mismo turno.
+    prompt = ChatPromptTemplate.from_messages(
+        [
+            ("system", instrucciones),
+            ("human", "{input}"),
+            MessagesPlaceholder("agent_scratchpad"),
+        ]
+    )
 
-        Thought: Piensa en voz alta qué necesitas hacer.
-        Action: El nombre de la herramienta a usar (DEBE ser una de estas: {tool_names}).
-        Action Input: El parámetro de entrada para la herramienta (ej. el número de ID S81206415).
-        Observation: El resultado que te devolverá la herramienta. Siempre imprime con contexto de lo que se está respondiendo
-        ... (Este ciclo Thought/Action/Action Input/Observation puede repetirse las veces necesarias)
-        Thought: Ya tengo la información necesaria para responder al usuario.
-        Final Answer: Tu respuesta final, clara y directa al usuario. REGLA DE ORO: NO incluyas la palabra "Nota", 
-        NO expliques qué herramientas usaste, NO describas tus intentos fallidos y NO justifiques tu respuesta. 
-        Entrega ÚNICAMENTE el resultado limpio.
+    # --- 4. El agente y su ejecutor ------------------------------------------
+    # `create_tool_calling_agent` usa el protocolo nativo de llamadas a función
+    # del modelo (JSON), más fiable y rápido que el formato ReAct en texto.
+    agente = create_tool_calling_agent(llm, herramientas, prompt)
 
-        ¡Comienza!
-
-        Pregunta del usuario: {input}
-        {agent_scratchpad}"""
-
-    prompt_react = PromptTemplate.from_template(template_react)
-
-    prompt_react = prompt_react.partial(columnas_df=columnas_df)
-
-    agente = create_react_agent(llm_con_stoper, tools, prompt_react)
-    
-    agent_executor = AgentExecutor(
-    agent=agente, 
-    tools=tools, 
-    verbose=True, 
-    handle_parsing_errors=True,
-    max_iterations=10,
-    max_execution_time=60
-)
-    
-    return agent_executor
+    return AgentExecutor(
+        agent=agente,
+        tools=herramientas,
+        verbose=True,             # imprime el razonamiento en la consola del servidor
+        handle_parsing_errors=True,  # si el modelo responde mal formado, reintenta
+        max_iterations=8,         # tope de ciclos herramienta→modelo
+        max_execution_time=60,    # tope en segundos por pregunta
+    )
