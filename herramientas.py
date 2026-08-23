@@ -1,65 +1,39 @@
 # Importamos 
 
 import pandas as pd
-import os
-import streamlit as st
-import torch
 import re
-from langchain_core.tools import Tool, tool 
-from langchain_classic.agents import AgentExecutor #, create_tool_calling_agent
-from langchain_core.prompts import ChatPromptTemplate, PromptTemplate #, MessagesPlaceholder
+import streamlit as st
+from langchain_core.tools import tool
+from langchain_classic.agents import AgentExecutor
+from langchain_core.prompts import ChatPromptTemplate, PromptTemplate
 from langchain_experimental.tools.python.tool import PythonAstREPLTool
 from langchain_groq import ChatGroq
-from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.document_loaders import PyPDFLoader
-from langchain_community.vectorstores import FAISS
-from langchain_text_splitters import CharacterTextSplitter 
-from langchain_classic.chains.retrieval import create_retrieval_chain
-from langchain_classic.chains.combine_documents import create_stuff_documents_chain
-from transformers import AutoTokenizer
 from langchain_classic.agents import create_react_agent
 
+RUTA_PDF_POLITICAS = "Data/Política de descuentos por retrasos.pdf"
 
-# Para tracking Langsmith
-GROQ_API_KEY = st.secrets["GROQ_API_KEY"]
-LANGSMITH_TRACING = os.getenv("LANGSMITH_TRACING")
-LANGSMITH_API_KEY = os.getenv("LANGSMITH_API_KEY")
 
-ruta_pdf = "Data/Política de descuentos por retrasos.pdf"
+@st.cache_data(show_spinner=False)
+def cargar_politica(ruta_pdf: str) -> str:
+    """Lee el PDF de políticas una sola vez y devuelve su texto completo."""
+    documentos = PyPDFLoader(ruta_pdf).load()
+    return "\n\n".join(doc.page_content for doc in documentos)
 
-# RAG
-def configurar_motor_rag(ruta_pdf: str):
-    """Esta función convierte el PDF de políticas en una base de datos consultable."""
-    # 1. Cargamos el archivo pdf
-    loader = PyPDFLoader(ruta_pdf)
-    documentos = loader.load()
-    
-    # 2. Partimos el texto en partes pequeñas(chunks) para que el LLM lo pueda procesar
-    tokenizer = AutoTokenizer.from_pretrained('BAAI/bge-m3')
-
-    text_splitter = CharacterTextSplitter.from_huggingface_tokenizer(
-        tokenizer = tokenizer, chunk_size = 1000 , chunk_overlap = 100
-)
-    splits = text_splitter.split_documents(documentos)
-    
-    # 3. Convertimos el texto a vectores usando HuggingFace
-    embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
-    
-    # 4. Guardamos los vectores en una vectorstore (FAISS)
-    vectorstore = FAISS.from_documents(splits, embeddings)
-    
-    # Devolvemos el "buscador" configurado para entregar los 3 fragmentos más relevantes
-    return vectorstore.as_retriever(search_kwargs={"k": 3})
 
 # Definimos las herramientas
-def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str): 
-    
-    llm = ChatGroq(model_name="llama-3.1-8b-instant", temperature=0, )
-    llm_con_stoper = llm.bind(stop=["\nObservation:", "Observation:"])
-    
-    # Preparamos el buscador del PDF
-    retriever_pdf = configurar_motor_rag(ruta_pdf)
+@st.cache_resource(show_spinner=False, hash_funcs={pd.DataFrame: lambda _df: None})
+def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str, clave_datos: str = ""):
+    """Construye el agente. Se cachea por `clave_datos` (identidad del CSV cargado)."""
 
+    llm = ChatGroq(
+        api_key=st.secrets["GROQ_API_KEY"],
+        model_name="llama-3.1-8b-instant",
+        temperature=0,
+    )
+    llm_con_stoper = llm.bind(stop=["\nObservation:", "Observation:"])
+
+    texto_politicas = cargar_politica(ruta_pdf)
 
     # Herramienta 1: Para consultar las políticas (PDF)
     @tool
@@ -67,39 +41,19 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str):
         """
         Úsala para consultar reglas, descuentos y excepciones del PDF.
         """
-        prompt_rag = ChatPromptTemplate.from_template(
+        prompt_politicas = ChatPromptTemplate.from_template(
             "Responde estrictamente basado en este contexto:\n\n{context}\n\nPregunta: {input}"
         )
-        document_chain = create_stuff_documents_chain(llm, prompt_rag)
-        retrieval_chain = create_retrieval_chain(retriever_pdf, document_chain)
-        respuesta = retrieval_chain.invoke({"input": pregunta})
-        return respuesta["answer"]
+        cadena = prompt_politicas | llm
+        return cadena.invoke({"context": texto_politicas, "input": pregunta}).content
 
-#    # Herramienta 2: Para buscar un servicio específico en el DF
-#    @tool
-#    def herramienta_consulta_individual(id_servicio: str) -> str:
-#        """
-#        Busca y devuelve toda la información de una entrega específica en la base de datos.
-#        El parámetro id_servicio debe ser exactamente el número de ID a buscar, debe ser del formato "S" + 6 numeros.
-#
-#        """
-#        resultado = df[df['ID_servicio'].astype(str) == str(id_servicio)]
-#        if resultado.empty:
-#            return f"No se encontró el servicio con ID {id_servicio}"
-#        return resultado.to_string()
-
+    # Herramienta 2: Para buscar un servicio específico en el DF
     @tool
     def herramienta_consulta_individual(id_servicio: str) -> str:
         """
         Busca el estatus o detalles de un servicio específico usando su ID.
         """
-        # 1. IMPRESIÓN DE DEPURACIÓN (Mírala en tu terminal de VS Code)
-        print(f"\n--- DEBUG RECEPTOR ---")
-        print(f"El agente envió literalmente esto: '{id_servicio}'")
-        
-        # 2. Extracción agresiva usando Regex (Busca la S seguida de números)
-        # Ajusta esta expresión regular si tus IDs tienen otro formato. 
-        # Esta busca una S mayúscula o minúscula seguida de 6 a 10 números.
+        # Extracción del ID con regex: una S seguida de 6 a 10 números.
         coincidencia = re.search(r'[Ss]\d{6,10}', str(id_servicio))
         
         if coincidencia:
@@ -108,15 +62,7 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str):
             # Si no tiene el formato estándar, limpiamos lo mejor posible
             id_limpio = str(id_servicio).replace('{"id_servicio":', '').replace('}', '').strip(" '\"\n\r").upper()
 
-        print(f"El ID ya limpio que buscaremos en Pandas es: '{id_limpio}'")
-        print(f"----------------------\n")
-        
-        # 3. Limpiar la columna del DataFrame (RECUERDA CAMBIAR 'ID_Servicio' POR TU COLUMNA REAL)
-        # Por ejemplo, si tu columna se llama 'guia' o 'id_entrega', ponlo aquí:
-        nombre_columna_real = 'ID_servicio' 
-        columna_id = df[nombre_columna_real].astype(str).str.strip().str.upper()
-        
-        # 4. Búsqueda
+        columna_id = df['ID_servicio'].astype(str).str.strip().str.upper()
         resultado = df[columna_id == id_limpio]
         
         if resultado.empty:
@@ -162,7 +108,8 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str):
             - NUNCA uses igualdades estrictas (`==`) para buscar texto (como colonias, orígenes, destinos o causas).
             - Extrae solo las palabras clave (ej. si el usuario dice "colonia Roma Norte", busca solo "Roma Norte").
             - SIEMPRE usa `.str.contains('palabra_clave', case=False, na=False)` para evitar errores de mayúsculas o palabras extra.
-            - Ejemplo correcto: print(df[df['colonia_origen'].str.contains('Roma Norte', case=False, na=False)])    
+            - Los nombres de columna con espacios se escriben tal cual, ej. df['Estatus entrega'].
+            - Ejemplo correcto: print(df[df['Origen'].str.contains('Roma Norte', case=False, na=False)])    
          
         4. Para CONSULTAS INDIVIDUALES (ej. buscar un servicio específico por su id_servicio):
             - Invoca la función "herramienta_consulta_individual" de tu lista de herramientas.
@@ -219,42 +166,6 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str):
 
     prompt_react = prompt_react.partial(columnas_df=columnas_df)
 
-    # Agente
-    # prompt = ChatPromptTemplate.from_messages([
-    #     ("system", f"""Eres el Agente Inteligente Logístico de la empresa '90m'. 
-    #     
-    #     INFORMACIÓN DE LA BASE DE DATOS:
-    #     Tienes a tu disposición un DataFrame de Pandas cargado en la variable local `df`.
-    #     Las columnas exactas de este DataFrame son: [{columnas_df}].
-    #     
-    #     REGLAS PARA EL USO DE HERRAMIENTAS Y CÓDIGO PYTHON:
-    #     1.Para FECHAS, meses o perdiodos de tiempo: la fecha es numérica (ej. 'DD-MM-YYYY'), 
-    #         NO busques nombres de meses en texto usa `pd.to_datetime(df['Fecha']).dt.month == 2`.  
-    #         (asegúrate de incluir `import pandas as pd` si haces esto). 
-    #     
-    #     2.Para ANÁLISIS GENERAL: Usa 'herramienta_analisis_general'. Escribe código en Python asumiendo que `df` ya existe en la memoria. La información solicitada
-    #         puede contener promedios, máximos o minimos de tiempos de entrega o de retraso y agrupaciones por fecha, origen, destino o cuasa. 
-    #     
-    #     3. REGLA DE BÚSQUEDA DE TEXTO (MUY IMPORTANTE): 
-    #         - NUNCA uses igualdades estrictas (`==`) para buscar texto (como colonias, orígenes, destinos o causas).
-    #         - Extrae solo las palabras clave (ej. si el usuario dice "colonia Roma Norte", busca solo "Roma Norte").
-    #         - SIEMPRE usa `.str.contains('palabra_clave', case=False, na=False)` para evitar errores de mayúsculas o palabras extra.
-    #         - Ejemplo correcto: print(df[df['colonia_origen'].str.contains('Roma Norte', case=False, na=False)])    
-    #     
-    #     3. Para CONSULTAS INDIVIDUALES (ej. buscar un servicio específico por su id_servicio):
-    #         - Invoca la función "herramienta_consulta_individual" de tu lista de herramientas.
-    #         - NO escribas etiquetas (como <*> o </*>) en tu respuesta. Deja que el sistema ejecute la herramienta nativamente. solo pasando el id_servicio.
-    #         - Para cada conulta individual especifica la fecha del servicio, el origen y el destino. En caso de entregas en tiempo, no agregues más
-    #         información. En caso de entregas con atraso, es decir Tiempo_entrega > 90, especifica si aplica o no para un descuento de acuerdo con la causa y 
-    #         la politica de descuentos y especifica qué porcentaje de descuento aplica. Ejemplo: "el tiempo de entrega fue de 100 minutos, un retraso de 10 minutos,
-    #         por lo que aplica un descuento de 10% para el siguiente servicio". Importante validar que la causa del atraso sea valida de acuerdo a la politica de decuentos.
-    #     
-    #     5. Para POLÍTICAS DE DESCUENTOS: Usa 'herramienta_politicas_rag' cruzando la causa del retraso.
-    #     """),
-    #     ("user", "{input}"),
-    #     MessagesPlaceholder(variable_name="agent_scratchpad"),
-    # ])
-        
     agente = create_react_agent(llm_con_stoper, tools, prompt_react)
     
     agent_executor = AgentExecutor(
@@ -262,7 +173,8 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str):
     tools=tools, 
     verbose=True, 
     handle_parsing_errors=True,
-    max_iterations=10
+    max_iterations=10,
+    max_execution_time=60
 )
     
     return agent_executor
