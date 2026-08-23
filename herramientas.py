@@ -139,7 +139,10 @@ def crear_agente_analisis(df: pd.DataFrame, ruta_pdf: str, clave_datos: str = ""
         """Ejecuta código pandas sobre el DataFrame `df` y devuelve lo que imprima con print()."""
         # PythonAstREPLTool ejecuta el código con `df` ya disponible en su
         # espacio de nombres; devuelve la salida estándar del snippet.
-        repl = PythonAstREPLTool(locals={"df": df})
+        # Se pasa una copia porque el código generado por el modelo a veces
+        # modifica columnas in-place (p. ej. `df['Fecha'] = pd.to_datetime(...)`)
+        # y el DataFrame original vive dentro de la caché del agente.
+        repl = PythonAstREPLTool(locals={"df": df.copy()})
         return repl.run(codigo_python)
 
     herramientas = [politicas_descuentos, consulta_individual, analisis_general]
